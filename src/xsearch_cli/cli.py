@@ -14,11 +14,15 @@ from .client import APIError, MAX_PAGES, search
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="xsearch",
-        description="Search recent public X posts through TwitterAPI.io.",
+        description="Search recent public X posts via the selected provider.",
         epilog=(
-            "The API key is read from TWITTERAPI_IO_API_KEY. "
+            "Set SORSA_API_KEY for --provider sorsa or TWITTERAPI_IO_API_KEY for the legacy client. "
             "Queries may be up to 512 characters."
         ),
+    )
+    parser.add_argument(
+        "--provider", choices=("twitterapi", "sorsa"), default="twitterapi",
+        help="select a provider explicitly (TwitterAPI.io discontinued service on Dec 19, 2026)",
     )
     parser.add_argument("query", help="search text or Twitter advanced-search expression")
     parser.add_argument(
@@ -74,16 +78,17 @@ def main(argv: list[str] | None = None) -> int:
     if not 1 <= args.pages <= MAX_PAGES:
         parser.error(f"--pages must be between 1 and {MAX_PAGES}")
 
-    api_key = os.environ.get("TWITTERAPI_IO_API_KEY", "").strip()
+    key_name = "SORSA_API_KEY" if args.provider == "sorsa" else "TWITTERAPI_IO_API_KEY"
+    api_key = os.environ.get(key_name, "").strip()
     if not api_key:
         print(
-            "Error: set the TWITTERAPI_IO_API_KEY environment variable before searching.",
+            f"Error: set the {key_name} environment variable before searching.",
             file=sys.stderr,
         )
         return 2
 
     try:
-        result = search(args.query, api_key, max_pages=args.pages)
+        result = search(args.query, api_key, max_pages=args.pages, provider=args.provider)
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2

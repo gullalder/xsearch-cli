@@ -1,4 +1,4 @@
-"""Minimal client for TwitterAPI.io's Advanced Search endpoint."""
+"""Search public posts via explicit, independent providers."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 API_ENDPOINT = "https://api.twitterapi.io/twitter/tweet/advanced_search"
+SORSA_ENDPOINT = "https://api.sorsa.io/v3/search-tweets"
 MAX_QUERY_LENGTH = 512
 MAX_PAGES = 20
 
@@ -37,8 +38,33 @@ def validate_query(query: str) -> None:
         )
 
 
-def search(query: str, api_key: str, max_pages: int = 1, timeout: int = 30) -> SearchResult:
+def _normalize_post(post: dict[str, Any]) -> dict[str, Any]:
+    """Expose the fields consumed by the CLI and retain the native values."""
+    user = post.get("user")
+    user = user if isinstance(user, dict) else {}
+    handle = user.get("username")
+    normalized = {
+        **post,
+        "text": post.get("full_text") or "",
+        "createdAt": post.get("created_at"),
+        "author": {**user, "userName": handle, "name": user.get("display_name")},
+    }
+    for source, target in (("likes_count", "likeCount"), ("retweet_count", "retweetCount"),
+                           ("reply_count", "replyCount"), ("quote_count", "quoteCount")):
+        count = post.get(source)
+        if isinstance(count, int):
+            normalized[target] = count
+    if handle and post.get("id"):
+        normalized["url"] = f"https://x.com/{handle}/status/{post['id']}"
+    return normalized
+
+
+def search(
+    query: str, api_key: str, max_pages: int = 1, timeout: int = 30, *, provider: str = "twitterapi"
+) -> SearchResult:
     """Search recent public posts and optionally follow cursor pagination."""
+    if provider not in ("twitterapi", "sorsa"):
+        raise ValueError("Unknown provider.")
     validate_query(query)
     if not api_key.strip():
         raise ValueError("An API key is required.")
@@ -56,19 +82,36 @@ def search(query: str, api_key: str, max_pages: int = 1, timeout: int = 30) -> S
     pages_fetched = 0
 
     for _ in range(max_pages):
-        params = {"query": query, "queryType": "Latest"}
-        if cursor:
-            params["cursor"] = cursor
-        request = Request(
-            f"{API_ENDPOINT}?{urlencode(params)}",
-            headers={"X-API-Key": api_key.strip()},
-            method="GET",
-        )
+        if provider == "sorsa":
+            data = {"query": query, "order": "latest"}
+            if cursor:
+                data["next_cursor"] = cursor
+            request = Request(
+                SORSA_ENDPOINT,
+                data=json.dumps(data).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            request.add_unredirected_header("ApiKey", api_key.strip())
+        else:
+            params = {"query": query, "queryType": "Latest"}
+            if cursor:
+                params["cursor"] = cursor
+            request = Request(
+                f"{API_ENDPOINT}?{urlencode(params)}",
+                headers={"X-API-Key": api_key.strip()},
+                method="GET",
+            )
 
         try:
             with urlopen(request, timeout=timeout) as response:
                 raw_body = response.read()
         except HTTPError as exc:
+            if exc.code == 410 and provider == "twitterapi":
+                raise APIError(
+                    "TwitterAPI.io has discontinued service (HTTP 410). "
+                    "Use --provider sorsa with a separate SORSA_API_KEY to switch."
+                ) from None
             raise APIError(f"The API returned HTTP {exc.code}.") from None
         except URLError as exc:
             raise APIError(f"Could not reach the API: {exc.reason}") from None
@@ -82,6 +125,8 @@ def search(query: str, api_key: str, max_pages: int = 1, timeout: int = 30) -> S
 
         if not isinstance(payload, dict):
             raise APIError("The API response was not a JSON object.")
+        if provider == "sorsa" and not isinstance(payload.get("tweets"), list):
+            raise APIError("Expected an array of tweets from Sorsa.")
         if "tweets" not in payload and ("error" in payload or "message" in payload):
             detail = payload.get("message") or payload.get("error")
             raise APIError(f"The API reported an error: {detail}")
@@ -92,6 +137,8 @@ def search(query: str, api_key: str, max_pages: int = 1, timeout: int = 30) -> S
         for tweet in page_tweets:
             if not isinstance(tweet, dict):
                 continue
+            if provider == "sorsa":
+                tweet = _normalize_post(tweet)
             tweet_id = tweet.get("id")
             if tweet_id is None:
                 tweets.append(tweet)
@@ -105,6 +152,11 @@ def search(query: str, api_key: str, max_pages: int = 1, timeout: int = 30) -> S
         has_next_page = bool(payload.get("has_next_page"))
         raw_cursor = payload.get("next_cursor")
         next_cursor = str(raw_cursor) if raw_cursor else None
+
+        if provider == "sorsa":
+            if raw_cursor is not None and not isinstance(raw_cursor, str):
+                raise APIError("Invalid pagination cursor.")
+            has_next_page = bool(next_cursor)
 
         if not has_next_page or not next_cursor:
             break

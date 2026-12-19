@@ -4,6 +4,27 @@ A small, dependency-free Python command-line tool for searching recent public X 
 
 This is an independent example project, not an official TwitterAPI.io client. It has not been tested against the live service in this workspace; the included tests use mocked HTTP responses and do not need an API key.
 
+## Search after the TwitterAPI.io shutdown
+
+[TwitterAPI.io closed on December 19, 2026](https://twitterapi.io/).
+The default stays on the legacy backend so an existing script never sends
+a key or a query to a different service without your consent. To switch,
+install the CLI as below, supply a **new** key in `SORSA_API_KEY` via your
+environment or secret manager and run:
+
+```bash
+xsearch "from:NASA -filter:replies" --provider sorsa --pages 2 --json
+```
+
+This backend uses the [Sorsa search API](https://api.sorsa.io/migrate-from-twitterapi-io).
+Each page sends one JSON POST to `https://api.sorsa.io/v3/search-tweets` with
+the `ApiKey` header. Usage may incur charges. An absent or null `next_cursor`
+ends the search. Keep IDs as strings. The JSON output includes native fields
+and aliases for display text, author, creation date and engagement counts.
+No keys, queries or cursors are transferred automatically between providers.
+
+The original setup and disclosure below describe the legacy backend.
+
 ## Reward disclosure
 
 This repository is being prepared for TwitterAPI.io's Community Rewards program. The offer details associated with this submission state that an approved GitHub submission may earn **$30 in API credits**. The reward is conditional on approval; no approval, stars, live usage, or credits are claimed here. TwitterAPI.io's published rules list GitHub as Tier C and require a public repository that uses the API and has at least 20 stars. Approved GitHub submissions have a seven-day review hold, and unlocked credits expire after 30 days. Please star the project only if you independently find it useful; no purchased or manipulated stars are sought.
